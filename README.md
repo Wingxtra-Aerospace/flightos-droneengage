@@ -44,7 +44,9 @@ anything else, put the keys to override in `<module>.override.json` next to `set
 Overrides are merged into the module's default config every time the modules start.
 
 `de_camera` streams the USB cameras that are plugged in when the modules start; the Raspberry Pi's own
-codec and ISP devices are left out. After plugging in a camera, save the settings again to restart the
+codec and ISP devices are left out. Cameras are captured at 640x480: above that, `de_camera` switches the
+camera to MJPEG, which arrives garbled from common USB cameras such as the Logitech C310. A camera with
+clean MJPEG can be raised with `{ "streaming": { "capture_width": 1280, "capture_height": 720 } }`. After plugging in a camera, save the settings again to restart the
 modules. To choose cameras yourself, set `camera` in `de_camera.override.json`, for example
 `{ "camera": { "camera_list": [{ "name": "Front", "device_num": 0 }] } }`.
 

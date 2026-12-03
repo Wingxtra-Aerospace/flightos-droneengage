@@ -162,6 +162,8 @@ def write_module_configs(settings: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     if camera_template.exists():
         camera = load_commented_json(camera_template)
         camera["media_folder"] = str(DATA_DIR / "media")
+        # Above 640x480 WebRTC captures MJPEG, which arrives garbled from common UVC cameras such as the C310
+        camera.setdefault("streaming", {}).update({"capture_width": 640, "capture_height": 480})
         if "camera" not in module_override("de_camera"):
             # The default /dev/video scan also opens the Pi's codec and ISP nodes, which the GCS lists as cameras
             camera["camera"] = {"camera_list": usb_cameras()}

@@ -75,7 +75,19 @@ class ModuleConfigTest(unittest.TestCase):
         (main.DATA_DIR / "de_camera.override.json").write_text('{"streaming": {"capture_fps": 15}}', encoding="utf-8")
         main.write_module_configs(dict(main.DEFAULT_SETTINGS, userName="a", accessCode="b", unitID="c"))
 
-        self.assertEqual(self.generated("de_camera")["streaming"], {"capture_width": 1024, "capture_fps": 15})
+        self.assertEqual(
+            self.generated("de_camera")["streaming"], {"capture_width": 640, "capture_height": 480, "capture_fps": 15}
+        )
+
+    def test_camera_captures_raw_video_unless_overridden(self) -> None:
+        main.write_module_configs(dict(main.DEFAULT_SETTINGS, userName="a", accessCode="b", unitID="c"))
+        self.assertEqual(
+            self.generated("de_camera")["streaming"], {"capture_width": 640, "capture_height": 480, "capture_fps": 30}
+        )
+
+        (main.DATA_DIR / "de_camera.override.json").write_text('{"streaming": {"capture_width": 1280}}', encoding="utf-8")
+        main.write_module_configs(dict(main.DEFAULT_SETTINGS, userName="a", accessCode="b", unitID="c"))
+        self.assertEqual(self.generated("de_camera")["streaming"]["capture_width"], 1280)
 
     def add_video_node(self, number: int, device: str, index: int, name: str) -> None:
         device_dir = Path(self.temp.name) / "sys" / "devices" / device
