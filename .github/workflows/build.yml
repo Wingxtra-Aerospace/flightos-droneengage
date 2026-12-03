@@ -71,8 +71,9 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker tag droneengage:${{ matrix.arch }} "$IMAGE:sha-$GITHUB_SHA-${{ matrix.arch }}"
-          docker push "$IMAGE:sha-$GITHUB_SHA-${{ matrix.arch }}"
+          # Named by version, not commit: a branch push and a tag push of one commit build different labels
+          docker tag droneengage:${{ matrix.arch }} "$IMAGE:${{ steps.version.outputs.version }}-${{ matrix.arch }}"
+          docker push "$IMAGE:${{ steps.version.outputs.version }}-${{ matrix.arch }}"
 
   manifest:
     if: github.event_name != 'pull_request'
@@ -90,9 +91,12 @@ jobs:
       - name: Publish combined manifest
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          TAGS=(--tag "$IMAGE:sha-$GITHUB_SHA")
           # The FlightOS extension store lists only semver tags
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            TAGS+=(--tag "$IMAGE:${GITHUB_REF_NAME#v}")
+            VERSION="${GITHUB_REF_NAME#v}"
+            TAG="$VERSION"
+          else
+            VERSION="0.0.0-dev.${GITHUB_SHA::7}"
+            TAG="sha-$GITHUB_SHA"
           fi
-          docker buildx imagetools create "${TAGS[@]}" "$IMAGE:sha-$GITHUB_SHA-amd64" "$IMAGE:sha-$GITHUB_SHA-arm64"
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
