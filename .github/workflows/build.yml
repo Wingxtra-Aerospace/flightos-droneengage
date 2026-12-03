@@ -1,0 +1,98 @@
+name: Build and publish
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m py_compile app/main.py
+      - run: python -m unittest discover -s tests -v
+
+  image:
+    needs: app
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else echo "version=0.0.0-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          load: true
+          tags: droneengage:${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - name: Smoke test
+        run: |
+          docker run -d --name de -e DE_DATA_DIR=/tmp/de -p 8078:8078 droneengage:${{ matrix.arch }}
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8078/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8078/register_service
+          curl -fsS http://127.0.0.1:8078/ | grep -q "DroneEngage"
+          docker exec de sh -c '! ldd /opt/droneengage/de_comm/de_comm | grep "not found"'
+          docker exec de sh -c '! ldd /opt/droneengage/de_mavlink/de_ardupilot | grep "not found"'
+          if [ "${{ matrix.arch }}" = arm64 ]; then docker exec de sh -c '! ldd /opt/droneengage/de_camera/de_camera | grep "not found"'; fi
+          docker rm -f de
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag droneengage:${{ matrix.arch }} "$IMAGE:sha-$GITHUB_SHA-${{ matrix.arch }}"
+          docker push "$IMAGE:sha-$GITHUB_SHA-${{ matrix.arch }}"
+
+  manifest:
+    if: github.event_name != 'pull_request'
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish combined manifest
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAGS=(--tag "$IMAGE:sha-$GITHUB_SHA")
+          # The FlightOS extension store lists only semver tags
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            TAGS+=(--tag "$IMAGE:${GITHUB_REF_NAME#v}")
+          fi
+          docker buildx imagetools create "${TAGS[@]}" "$IMAGE:sha-$GITHUB_SHA-amd64" "$IMAGE:sha-$GITHUB_SHA-arm64"
