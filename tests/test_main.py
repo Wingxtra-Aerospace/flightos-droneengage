@@ -42,6 +42,7 @@ class ModuleConfigTest(unittest.TestCase):
             "DATA_DIR": root / "data",
             "SETTINGS_FILE": root / "data" / "settings.json",
             "GENERATED_DIR": root / "data" / "generated",
+            "VIDEO4LINUX": root / "sys" / "video4linux",
         }
         self.saved = {key: getattr(main, key) for key in self.patches}
         for key, value in self.patches.items():
@@ -75,6 +76,42 @@ class ModuleConfigTest(unittest.TestCase):
         main.write_module_configs(dict(main.DEFAULT_SETTINGS, userName="a", accessCode="b", unitID="c"))
 
         self.assertEqual(self.generated("de_camera")["streaming"], {"capture_width": 1024, "capture_fps": 15})
+
+    def add_video_node(self, number: int, device: str, index: int, name: str) -> None:
+        device_dir = Path(self.temp.name) / "sys" / "devices" / device
+        device_dir.mkdir(parents=True, exist_ok=True)
+        node = main.VIDEO4LINUX / f"video{number}"
+        node.mkdir(parents=True)
+        (node / "index").write_text(f"{index}\n", encoding="utf-8")
+        (node / "name").write_text(f"{name}\n", encoding="utf-8")
+        os.symlink(device_dir, node / "device")
+
+    @unittest.skipUnless(os.name == "posix", "sysfs uses symlinks")
+    def test_only_usb_capture_nodes_are_cameras(self) -> None:
+        self.add_video_node(0, "usb1/1-1.1:1.0", 0, "UVC Camera (046d:081b)")
+        self.add_video_node(1, "usb1/1-1.1:1.0", 1, "UVC Camera (046d:081b)")
+        self.add_video_node(13, "platform/bcm2835-isp", 0, "bcm2835-isp")
+        self.add_video_node(2, "usb1/1-1.2:1.0", 0, "UVC Camera (046d:081b)")
+        main.write_module_configs(dict(main.DEFAULT_SETTINGS, userName="a", accessCode="b", unitID="c"))
+
+        self.assertEqual(
+            self.generated("de_camera")["camera"],
+            {
+                "camera_list": [
+                    {"name": "UVC Camera (046d:081b)", "device_num": 0},
+                    {"name": "UVC Camera (046d:081b) 2", "device_num": 2},
+                ]
+            },
+        )
+
+    def test_camera_override_replaces_detection(self) -> None:
+        main.DATA_DIR.mkdir(parents=True)
+        override = '{"camera": {"camera_start_index": 0, "camera_end_index": 3}}'
+        (main.DATA_DIR / "de_camera.override.json").write_text(override, encoding="utf-8")
+        configs = main.write_module_configs(dict(main.DEFAULT_SETTINGS, userName="a", accessCode="b", unitID="c"))
+
+        self.assertEqual(configs["de_camera"]["camera"], {"camera_start_index": 0, "camera_end_index": 3})
+        self.assertEqual(self.generated("de_camera")["camera"], configs["de_camera"]["camera"])
 
     def test_settings_file_is_private(self) -> None:
         main.save_settings(dict(main.DEFAULT_SETTINGS, accessCode="secret"))

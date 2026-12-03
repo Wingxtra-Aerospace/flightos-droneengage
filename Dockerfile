@@ -47,6 +47,7 @@ COPY app/ /opt/flightos-droneengage/
 ENV DE_DATA_DIR=/data DE_HOME=/opt/droneengage DE_WEB_PORT=8078 PYTHONUNBUFFERED=1
 
 ARG VERSION=0.0.0
+ENV DE_EXTENSION_VERSION=${VERSION}
 LABEL version="${VERSION}" \
       type="device-integration" \
       tags='["communication","telemetry","video","cloud"]' \

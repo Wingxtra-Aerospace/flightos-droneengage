@@ -20,6 +20,7 @@ WEB_PORT = int(os.environ.get("DE_WEB_PORT", "8078"))
 VERSION = os.environ.get("DE_EXTENSION_VERSION", "dev")
 SETTINGS_FILE = DATA_DIR / "settings.json"
 GENERATED_DIR = DATA_DIR / "generated"
+VIDEO4LINUX = Path("/sys/class/video4linux")
 ENDPOINTS_URL = "http://127.0.0.1/ardupilot-manager/v1.0/endpoints/"
 ENDPOINT_NAME = "DroneEngage"
 
@@ -114,7 +115,27 @@ def module_override(name: str) -> Dict[str, Any]:
     return load_commented_json(path) if path.exists() else {}
 
 
-def write_module_configs(settings: Dict[str, Any]) -> None:
+def usb_cameras() -> List[Dict[str, Any]]:
+    """Capture nodes of USB cameras, as de_camera camera_list entries."""
+    cameras: List[Dict[str, Any]] = []
+    nodes = [node for node in VIDEO4LINUX.glob("video*") if node.name[len("video") :].isdigit()]
+    for node in sorted(nodes, key=lambda node: int(node.name[len("video") :])):
+        try:
+            # Index 0 is the capture node, UVC cameras add a metadata node with index 1
+            if "/usb" not in os.path.realpath(node / "device") or (node / "index").read_text().strip() != "0":
+                continue
+            name = (node / "name").read_text().strip() or node.name
+        except OSError:
+            continue
+        taken = {camera["name"] for camera in cameras}
+        unique, suffix = name, 2
+        while unique in taken:
+            unique, suffix = f"{name} {suffix}", suffix + 1
+        cameras.append({"name": unique, "device_num": int(node.name[len("video") :])})
+    return cameras
+
+
+def write_module_configs(settings: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
     comm = load_commented_json(DE_HOME / "de_comm" / "de_comm.config.module.json")
     comm.update(
@@ -141,13 +162,19 @@ def write_module_configs(settings: Dict[str, Any]) -> None:
     if camera_template.exists():
         camera = load_commented_json(camera_template)
         camera["media_folder"] = str(DATA_DIR / "media")
+        if "camera" not in module_override("de_camera"):
+            # The default /dev/video scan also opens the Pi's codec and ISP nodes, which the GCS lists as cameras
+            camera["camera"] = {"camera_list": usb_cameras()}
         configs["de_camera"] = camera
+    written: Dict[str, Dict[str, Any]] = {}
     for name, config in configs.items():
         # The pinned de_comm and newer modules disagree on the unix socket path; UDP works across versions
         config["use_unix_socket"] = False
+        written[name] = deep_merge(config, module_override(name))
         path = GENERATED_DIR / f"{name}.config.module.json"
-        path.write_text(json.dumps(deep_merge(config, module_override(name)), indent=2), encoding="utf-8")
+        path.write_text(json.dumps(written[name], indent=2), encoding="utf-8")
         os.chmod(path, 0o600)
+    return written
 
 
 def register_mavlink_endpoint(port: int) -> str:
@@ -269,10 +296,13 @@ class Manager:
                 module.stop()
             if not is_configured(settings):
                 return
-            write_module_configs(settings)
+            configs = write_module_configs(settings)
             self.endpoint_status = register_mavlink_endpoint(int(settings["mavlink_port"]))
             for name, module in self.modules.items():
                 if name == "de_camera" and not settings["camera_enabled"]:
+                    continue
+                if name == "de_camera" and configs.get(name, {}).get("camera", {}).get("camera_list") == []:
+                    module.log.append("--- no USB camera found, plug one in and save the settings again ---")
                     continue
                 if module.available():
                     module.start()
